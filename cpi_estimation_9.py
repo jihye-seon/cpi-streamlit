@@ -183,6 +183,32 @@ BEST_ORDERS = {
 }
 
 
+# d=1 모델에는 상수항이 없어 지속적 드리프트를 담지 못한다. 이외공업제품은
+# 24개월 워크포워드에서 -0.118%p/월 과소예측(p=0.041)이 유의했고, trend='c'
+# 를 넣으면 -0.047%p(p=0.396)로 사라진다. MAE 0.2086 -> 0.1950.
+SARIMA_TREND = {'이외공업제품': 'c'}
+
+# 행정요금 계열: SARIMA 를 쓰지 않는다.
+# 전기수도가스는 요금 개정이 있는 달만 움직이는 계단 함수다(142개월 중 53%가
+# |MoM|<0.05%). 7월 약 -5.1%(하계 전기요금 할인 적용), 9월 약 +5.5%(할인 종료),
+# 나머지 달은 0 에 가깝다. 적용 차수 (0,2,1)의 2차 차분은 계단 뒤에 허위
+# 모멘텀을 만들어 반대 부호를 내놓는다(2026-11 예측 -0.217% vs 실제 +0.064%).
+# 전체기간 동월 중위 MoM 으로 바꾸면 24/36/60개월 MAE 가
+# 0.570/0.742/1.149 -> 0.094/0.208/0.687 로 줄어든다.
+#
+# 단, 7·9월 캘린더 밖의 요금 개정(2022-10 +8.6% 등)은 이 룰도 못 맞춘다.
+# 그때는 화면에서 수기 입력해야 한다(개정 달 MAE 는 룰 2.10, SARIMA 2.04 로
+# 어차피 차이가 없다).
+ADMINISTERED_ITEMS = {'전기수도가스'}
+
+
+def administered_mom(df, item, target_month):
+    """행정요금 계열의 MoM 추정 = 전체기간 같은 달의 중위 MoM."""
+    m = (df[item].pct_change() * 100).dropna()
+    same = m[m.index.month == int(target_month)]
+    return float(same.median()) if len(same) else 0.0
+
+
 def get_sarima_order(item):
     if item in BEST_ORDERS:
         return BEST_ORDERS[item]['order'], BEST_ORDERS[item]['seasonal_order']
@@ -190,8 +216,13 @@ def get_sarima_order(item):
 
 
 def format_sarima_order(item):
+    if item in ADMINISTERED_ITEMS:
+        return ("적용 방식: 행정요금 룰 (전체기간 동월 중위 MoM, SARIMA 미사용) "
+                "— 요금 개정이 발표된 달은 수기 입력")
     order, seasonal_order = get_sarima_order(item)
-    return f"적용 차수: order={order}, seasonal_order={seasonal_order}"
+    trend = SARIMA_TREND.get(item)
+    extra = f", trend='{trend}'" if trend else ""
+    return f"적용 차수: order={order}, seasonal_order={seasonal_order}{extra}"
 
 
 def normalize_component_weights(weight_map, target_items):
@@ -407,6 +438,7 @@ def sarima_model_diagnostics(df, item, forecast_macro_rows=None):
                     exog=exog_train,
                     order=order,
                     seasonal_order=seasonal_order,
+                    trend=SARIMA_TREND.get(item),
                     enforce_stationarity=False,
                     enforce_invertibility=False)
     fit = model.fit(disp=False)
@@ -473,6 +505,8 @@ def sarima_model_diagnostics(df, item, forecast_macro_rows=None):
 def build_sarima_coeff_results(df, target_items):
     coeff_results = {}
     for item in target_items:
+        if item in ADMINISTERED_ITEMS:
+            continue          # SARIMA 를 쓰지 않으므로 계수가 없다
         diag = sarima_model_diagnostics(df, item)
         if not diag or 'summary_df' not in diag:
             continue
@@ -491,7 +525,12 @@ def build_sarima_coeff_results(df, target_items):
 @st.cache_data
 def predict_items_with_sarima(df, target_items, forecast_macro_row=None):
     sarima_results = {}
+    # 대상월 = 자료 최신월 + 1개월 (행정요금 룰이 '어느 달'인지 알아야 한다)
+    target_m = (df.index[-1] + pd.DateOffset(months=1)).month
     for item in target_items:
+        if item in ADMINISTERED_ITEMS:
+            sarima_results[item] = administered_mom(df, item, target_m)
+            continue
         series = df[[item]].copy()
         exog = prepare_sarima_exog(df, item)
         if exog is not None:
@@ -507,6 +546,7 @@ def predict_items_with_sarima(df, target_items, forecast_macro_row=None):
                         exog=exog_train,
                         order=order,
                         seasonal_order=seasonal_order,
+                        trend=SARIMA_TREND.get(item),
                         enforce_stationarity=False,
                         enforce_invertibility=False)
         model_fit = model.fit(disp=False)
@@ -1371,7 +1411,7 @@ with tab2:
         mom_utility = st.number_input(
             f"전기수도가스 예상 (MoM %, 추천: {rec_values['전기수도가스']:.3f}%)",
             step=0.001, format="%.3f", key="utility_val",
-            help=f"{format_sarima_order('전기수도가스')} | 외생변수: 없음"
+            help=format_sarima_order('전기수도가스')
         )
         
         if kb_housing is not None:
@@ -1593,8 +1633,15 @@ def build_future_macro_rows(latest_macro_row=None):
 
 def predict_all_items_sarima_mom_track(df, w_dict, forecast_macro_row=None):
     sarima_mom_results = {}
+    first_target = df.index[-1] + pd.DateOffset(months=1)
     for item in w_dict.keys():
         if item not in df.columns:
+            continue
+        if item in ADMINISTERED_ITEMS:
+            # 12개월 경로도 달마다 그 달의 룰 값을 쓴다(7월 -5%, 9월 +5.5% 주기).
+            sarima_mom_results[item] = [
+                administered_mom(df, item, (first_target + pd.DateOffset(months=k)).month)
+                for k in range(12)]
             continue
         series = df[[item]].copy()
         exog = prepare_sarima_exog(df, item)
@@ -1615,7 +1662,8 @@ def predict_all_items_sarima_mom_track(df, w_dict, forecast_macro_row=None):
             
         try:
             model = SARIMAX(endog, order=p_order, seasonal_order=s_order,
-                            exog=exog_train, enforce_stationarity=False, enforce_invertibility=False)
+                            exog=exog_train, trend=SARIMA_TREND.get(item),
+                            enforce_stationarity=False, enforce_invertibility=False)
             model_fit = model.fit(disp=False)
             if exog_train is not None:
                 exog_forecast = prepare_sarima_forecast_exog(df, item, steps=12, forecast_macro_row=forecast_macro_row)
