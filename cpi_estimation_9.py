@@ -579,7 +579,11 @@ REQUIRED_MODULE_VERSIONS = {
     "opinet_daily_price": MODULE_VERSION_STAMP,
     "kamis_retail_price": MODULE_VERSION_STAMP,
     "ekape_livestock_price": MODULE_VERSION_STAMP,
+    # KB 집세 옵션 전용 수집 모듈. 없어도 앱은 보관된 CSV 로 동작하므로
+    # OPTIONAL_MODULES 에 넣어 '미설치'와 '구버전'을 구분한다.
+    "kb_fetch": "2026-12-02",
 }
+OPTIONAL_MODULES = {"kb_fetch"}
 
 
 def check_module_versions():
@@ -591,8 +595,11 @@ def check_module_versions():
 
     stale, rows = [], []
     for name, wanted in REQUIRED_MODULE_VERSIONS.items():
+        missing = False
         try:
             have = getattr(importlib.import_module(name), "VERSION", None)
+        except ModuleNotFoundError:
+            have, note, missing = None, "미설치", True
         except Exception as exc:
             have, note = None, f"로드 실패: {exc}"
         else:
@@ -600,6 +607,13 @@ def check_module_versions():
 
         if have is None and not note:
             note = "VERSION 없음 — 구버전"
+
+        # 선택 모듈이 아예 없는 것은 결함이 아니다 (기능만 비활성화된다)
+        if missing and name in OPTIONAL_MODULES:
+            rows.append({"모듈": name, "배포본": "-", "필요": wanted,
+                         "상태": "선택", "비고": "미설치 — 해당 기능만 꺼집니다"})
+            continue
+
         # 날짜 문자열이라 사전식 비교로 신구 판정이 된다
         outdated = note != "" or str(have) < wanted
         if outdated:
@@ -855,6 +869,48 @@ except Exception as _e:          # 모듈이 없어도 앱은 정상 동작해�
     rent_cpi_kb = None
     KB_HOUSING_OK, KB_HOUSING_IMPORT_ERR = False, str(_e)
 
+try:
+    import kb_fetch
+    KB_FETCH_OK, KB_FETCH_IMPORT_ERR = True, None
+except Exception as _e:          # 수집 모듈이 없어도 CSV 만으로 동작한다
+    kb_fetch = None
+    KB_FETCH_OK, KB_FETCH_IMPORT_ERR = False, str(_e)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def refresh_kb_data(week_stamp):
+    """
+    KB 공개 API에서 주간 전세지수·전세수급지수를 받아 보관본 CSV 와 합친다.
+
+    KB는 주 1회(금요일) 주간자료를 올린다. 그래서 캐시 키를 ISO 주차로 묶고
+    TTL 을 6시간 둔다 — 한 주에 같은 자료를 거듭 받지 않고, 주가 바뀌면 받는다.
+
+    파일은 쓰지 않는다. 추적 중인 kb_jeonse.csv 를 덮어쓰면 작업트리가 더러워져
+    다음 git pull 이 막히고 재배포가 실패할 수 있다. 받은 자료는 메모리로 들고
+    forecast(kb_frame=...) 로 넘긴다. 커밋할 CSV 를 갱신하는 것은 로컬에서
+    `python kb_fetch.py` 가 한다.
+
+    반환은 (정보 dict | None, 오류문구 | None).
+    """
+    try:
+        return kb_fetch.fetch_merged(), None
+    except kb_fetch.KBFetchError as exc:
+        return None, str(exc)
+    except Exception as exc:
+        return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+# KB 옵션을 쓰는 중일 때만 수집한다 (쓰지 않는 사용자에게 네트워크 비용을 물리지 않는다)
+KB_REFRESH_INFO, KB_REFRESH_ERR = None, None
+if KB_HOUSING_OK and KB_FETCH_OK and st.session_state.get("use_kb_housing", False):
+    try:
+        KB_REFRESH_INFO, KB_REFRESH_ERR = refresh_kb_data(
+            pd.Timestamp.today().strftime("%G-W%V"))
+    except Exception as _e:      # 수집 실패는 정상 경로다 — 보관본 CSV 를 쓴다
+        KB_REFRESH_ERR = str(_e)
+
+KB_LIVE_FRAME = (KB_REFRESH_INFO or {}).get("frame")
+
 
 def _kb_csv_signature():
     """kb_jeonse.csv 의 변경을 캐시 키로 잡기 위한 서명. 없으면 None."""
@@ -868,21 +924,22 @@ def _kb_csv_signature():
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_kb_housing(rent_series, asof_date, csv_signature):
+def fetch_kb_housing(rent_series, asof_date, csv_signature, kb_frame=None):
     """KB 전세지수 기반 집세 MoM. 1회 약 4초이므로 캐시에 담아 둔다."""
-    return rent_cpi_kb.forecast(rent_series, asof=asof_date)
+    return rent_cpi_kb.forecast(rent_series, asof=asof_date, kb_frame=kb_frame)
 
 
 KB_CSV_SIGNATURE = _kb_csv_signature()
-# 토글을 띄울 수 있는 상태인가 (모듈 + CSV 둘 다 있어야 한다)
-KB_HOUSING_AVAILABLE = bool(KB_HOUSING_OK and KB_CSV_SIGNATURE)
+# 토글을 띄울 수 있는 상태인가 (모듈 + 자료 둘 다 있어야 한다.
+# 자료는 CSV 또는 kb_fetch 수집본 중 하나면 된다)
+KB_HOUSING_AVAILABLE = bool(KB_HOUSING_OK and (KB_CSV_SIGNATURE or KB_FETCH_OK))
 
 kb_housing, kb_housing_err = None, None
 if KB_HOUSING_AVAILABLE and st.session_state.get("use_kb_housing", False):
     try:
         kb_housing = fetch_kb_housing(df_hist['집세'],
                                       pd.Timestamp.today().normalize(),
-                                      KB_CSV_SIGNATURE)
+                                      KB_CSV_SIGNATURE, KB_LIVE_FRAME)
         if not kb_housing.get("usable", True):
             kb_housing_err = (
                 f"KB 자료가 {kb_housing['kb_stale_weeks']:.0f}주 경과해 "
@@ -1243,9 +1300,12 @@ with tab2:
                     st.session_state["use_kb_housing"] = not kb_on
                     st.rerun()
             with kb_again_col:
-                if kb_on and st.button("🔁 다시 계산", use_container_width=True,
+                if kb_on and st.button("🔁 KB 다시 받기", use_container_width=True,
                                        key="refresh_kb_housing",
-                                       help="1시간 캐시를 무시하고 다시 계산합니다."):
+                                       help="캐시를 비우고 KB API에서 주간자료를 "
+                                            "다시 받아 재계산합니다."):
+                    if KB_FETCH_OK:
+                        refresh_kb_data.clear()
                     fetch_kb_housing.clear()
                     st.rerun()
 
@@ -1260,11 +1320,30 @@ with tab2:
                              f"({kb_housing['kb_stale_weeks']:.0f}주 경과 · 당월 공개 "
                              f"{kb_housing['kb_available_weeks']}주 / 외삽 "
                              f"{kb_housing['kb_forecast_weeks']}주)")
+                # KB 자동수집 상태 — 실패해도 앱은 기존 CSV 로 계속 돈다.
+                # 조용히 묵은 자료를 쓰는 상황을 만들지 않으려고 반드시 표시한다.
+                if KB_REFRESH_ERR:
+                    auto_txt = f"⚠️ KB 자동수집 실패 ({KB_REFRESH_ERR}) — 보관된 CSV 사용"
+                elif KB_REFRESH_INFO:
+                    upd = KB_REFRESH_INFO.get("update_date") or "-"
+                    added = KB_REFRESH_INFO.get("added") or 0
+                    prev = KB_REFRESH_INFO.get("previous")
+                    base_txt = (f" · 보관본 {prev:%Y-%m-%d}" if prev is not None
+                                else "")
+                    auto_txt = (f"🔄 KB 자동수집 정상 · 업데이트일자 {upd} · "
+                                f"보관본 대비 +{added}주{base_txt}")
+                elif not KB_FETCH_OK:
+                    auto_txt = "ℹ️ KB 자동수집 미설치 (kb_fetch.py 없음) — 보관된 CSV 사용"
+                else:
+                    auto_txt = None
+
                 if kb_housing.get("stale_warn"):
                     st.warning(f"⚠️ {stale_txt} — {rent_cpi_kb.STALE_WARN_WEEKS}주를 넘었습니다. "
-                               "새 kb.db로 교체 후 extract_kb_jeonse.py 를 실행하세요.")
+                               "'🔁 KB 다시 받기'를 누르거나 `python kb_fetch.py` 를 실행하세요.")
                 else:
                     st.caption(stale_txt)
+                if auto_txt:
+                    st.caption(auto_txt)
                 if not kb_housing.get("release_calendar_covers_target", True):
                     st.caption(f"ℹ️ {kb_housing['target_month']:%Y}년 CPI 발표일정이 "
                                "rent_cpi_kb.CPI_RELEASE_CALENDAR 에 없어 '익월 7일' 가정을 "
@@ -1275,8 +1354,8 @@ with tab2:
         elif not KB_HOUSING_OK:
             st.caption(f"🏠 KB 전세지수 옵션 사용 불가 — 모듈 로드 실패: {KB_HOUSING_IMPORT_ERR}")
         else:
-            st.caption("🏠 KB 전세지수 옵션 사용 불가 — `kb_jeonse.csv` 가 없습니다. "
-                       "`python extract_kb_jeonse.py --kb-db \"경로/kb.db\"` 로 생성하세요.")
+            st.caption("🏠 KB 전세지수 옵션 사용 불가 — `kb_jeonse.csv` 도 `kb_fetch.py` 도 "
+                       "없습니다. `python kb_fetch.py` 로 KB API에서 받으세요.")
 
         mom_processed = st.number_input(
             f"가공식품 예상 (MoM %, 추천: {rec_values.get('가공식품', 0.0):.3f}%)",

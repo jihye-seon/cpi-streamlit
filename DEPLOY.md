@@ -157,30 +157,50 @@ deploy/cpi-dashboard.service
 live_snapshot.json             수집 실패 시 폴백 (선택)
 make_snapshot.py               스냅샷 생성기 (선택)
 rent_cpi_kb.py                 집세 — KB 전세지수 기반 예측 (선택)
-kb_jeonse.csv                  KB 전국 전세지수·전세수급지수 (39KB, 선택)
-extract_kb_jeonse.py           kb.db -> kb_jeonse.csv 추출기 (배포 불필요)
+kb_fetch.py                    KB 공개 API 주간 자동수집 (선택, 함께 올릴 것)
+kb_jeonse.csv                  KB 전국 전세지수·전세수급지수 (43KB, 선택)
+extract_kb_jeonse.py           kb.db -> kb_jeonse.csv 추출기 (예비, 배포 불필요)
 ```
 
 ### 집세 KB 옵션
 
 탭2 "📈 2. 추세적 품목 예상치"의 **🏠 KB 전세지수 반영** 버튼을 누를 때만 동작한다.
-기본값은 SARIMA이며, `rent_cpi_kb.py` 나 `kb_jeonse.csv` 가 없으면 버튼이 뜨지 않고
-앱은 그대로 SARIMA로 돌아간다. 외부 네트워크 호출은 없다.
+기본값은 SARIMA이며, `rent_cpi_kb.py` 가 없으면 버튼이 뜨지 않고 앱은 그대로
+SARIMA로 돌아간다.
 
 `kb_jeonse.csv` 는 KB 주간 자료 중 전국 전세지수·전세수급지수 두 계열만 담은
-39KB 파일이다. 원본 `kb.db`(29MB)는 배포에 넣지 않는다.
+43KB 파일이다. 원본 `kb.db`(29MB)는 배포에 넣지 않는다.
 
-새 `kb.db` 를 받으면 로컬에서 한 번 실행해 CSV를 갱신하고 커밋한다.
+**주간 자동수집** — 버튼이 켜져 있는 동안 `kb_fetch.py` 가 KB부동산 공개 JSON
+API에서 주간자료를 받아 CSV를 갱신한다. 인증키가 필요 없다.
+
+| 항목 | 값 |
+|---|---|
+| 엔드포인트 | `data-api.kbland.kr/bfmstat/weekMnthlyHuseTrnd/{priceIndex,maktTrnd}` |
+| 호출 빈도 | 주 2건 (ISO 주차 캐시 키 + TTL 6시간) |
+| 인증 | 불필요 |
+| 실패 시 | 보관된 CSV 사용 + 화면에 실패 표시 |
+
+컨테이너 파일시스템이 임시라 재시작하면 CSV가 커밋된 상태로 돌아가지만 캐시도
+같이 비므로 다음 호출에서 다시 받는다. 쓰기 자체가 막힌 환경이면 받은 자료를
+메모리로 넘겨(`forecast(kb_frame=...)`) 그대로 쓴다.
+
+비공개 내부 API 이므로 겹치는 구간의 차이가 `kb_fetch.MAX_REVISION`(1.0)을 넘으면
+갱신을 중단한다. API가 막히면 `kb.db` 에서 같은 CSV를 만들 수 있다.
 
 ~~~bash
-python extract_kb_jeonse.py --kb-db "경로/kb.db"
+python kb_fetch.py                                # 평시 (API)
+python extract_kb_jeonse.py --kb-db "경로/kb.db"  # 예비 (kb.db)
 ~~~
 
-**갱신 주기** — KB 지연을 1~52주로 늘려 재측정한 결과 집세 MAE는 0.01822(최신)
-→ 0.01832(26주) → 0.01913(52주)였다. 26주까지는 사실상 영향이 없으므로 급하지 않다.
-26주를 넘으면 앱이 경고를 띄우고, 39주를 넘으면 KB 반영이 역효과가 되므로 옵션이
-자동으로 꺼진다(SARIMA 유지).
+**신선도 임계** — KB 지연을 1~52주로 늘려 재측정한 결과 집세 MAE는 0.01822(최신)
+→ 0.01832(26주) → 0.01913(52주)였다. 26주를 넘으면 앱이 경고를 띄우고, 39주를
+넘으면 KB 반영이 역효과가 되므로 옵션이 자동으로 꺼진다(SARIMA 유지).
+자동수집이 도는 동안은 경과가 1주를 넘지 않는다.
 
-**연 1회 유지보수** — `rent_cpi_kb.py` 의 `CPI_RELEASE_CALENDAR` 에 해당 연도의 CPI
-실제 공표일을 넣는다. 비어 있으면 '익월 7일' 가정으로 떨어져 예측 시점의 정보집합이
-며칠 어긋날 수 있다. 현재 2026년분만 들어 있다.
+**연 1회 유지보수 (1월)** — `rent_cpi_kb.py` 의 `CPI_RELEASE_CALENDAR` 에 해당
+연도의 CPI 실제 공표일을 넣는다. **이것이 영향이 가장 큰 정기 작업이다.**
+비어 있으면 '익월 7일' 가정으로 떨어지고, 그 가정이 실제 공표일보다 늦으면
+월초(1~6일)에 학습 표본의 앵커가 한 달 더 멀어져 집세 MoM 추정치가 두 배로
+부풀어 오른다(실측: 2026-12-02 기준 0.277% vs 정상 0.147%). 현재 2026년
+1~11월분이 들어 있다.

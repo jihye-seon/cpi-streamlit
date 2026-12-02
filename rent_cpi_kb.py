@@ -51,6 +51,9 @@ MIN_TRAIN_MONTHS = 36
 KB_DELAY_DAYS = 4
 # CPI 발표일 기본 가정 (익월 N일) — 아래 달력에 없는 달에 적용
 CPI_DEFAULT_RELEASE_DAY = 7
+# 학습 행의 기준일(해당 월 N일). 이 날이면 직전월 CPI가 모두 공표돼 있어
+# 전 표본의 앵커 간격이 1개월로 맞는다. 원 검증(MAE 0.01822)과 같은 값이다.
+TRAINING_CUTOFF_DAY = 15
 
 # KB 신선도 임계 (주)
 STALE_WARN_WEEKS = 26
@@ -69,6 +72,7 @@ CPI_RELEASE_CALENDAR = {
     "2026-05-01": "2026-06-02", "2026-06-01": "2026-07-02",
     "2026-07-01": "2026-08-04", "2026-08-01": "2026-09-02",
     "2026-09-01": "2026-10-02", "2026-10-01": "2026-11-03",
+    "2026-11-01": "2026-12-02",
 }
 
 
@@ -79,17 +83,34 @@ class RentKBError(RuntimeError):
 # ----------------------------------------------------------------------
 # 입력
 # ----------------------------------------------------------------------
-def load_kb(path=None):
-    """kb_jeonse.csv -> (전세지수 Series, 전세수급지수 Series). 월요일 기준일만 허용."""
-    path = path or KB_CSV
-    if not os.path.exists(path):
-        raise RentKBError(
-            "KB 자료 파일이 없습니다: " + os.path.basename(path)
-            + "\nextract_kb_jeonse.py 를 실행해 kb.db에서 추출하세요.")
-    try:
-        raw = pd.read_csv(path, index_col=0, parse_dates=True, encoding="utf-8-sig")
-    except Exception as exc:
-        raise RentKBError("KB 자료 파일을 읽을 수 없습니다: %s" % exc)
+def load_kb(path=None, frame=None):
+    """
+    kb_jeonse.csv -> (전세지수 Series, 전세수급지수 Series). 월요일 기준일만 허용.
+
+    frame 을 주면 파일 대신 그 DataFrame 을 쓴다. kb_fetch 로 받은 자료를
+    디스크에 쓸 수 없는 환경(읽기전용 배포 등)에서 메모리 자료를 그대로
+    넘기는 경로다. 검증은 파일 경로와 똑같이 적용된다.
+    """
+    if frame is not None:
+        raw = frame.copy()
+        if "date" in raw.columns:
+            raw = raw.set_index("date")
+        try:
+            raw.index = pd.DatetimeIndex(raw.index)
+        except Exception as exc:
+            raise RentKBError("KB 자료의 기준일을 날짜로 읽을 수 없습니다: %s" % exc)
+        raw = raw.sort_index()
+    else:
+        path = path or KB_CSV
+        if not os.path.exists(path):
+            raise RentKBError(
+                "KB 자료 파일이 없습니다: " + os.path.basename(path)
+                + "\nkb_fetch.py 를 실행해 KB API에서 받으세요.")
+        try:
+            raw = pd.read_csv(path, index_col=0, parse_dates=True,
+                              encoding="utf-8-sig")
+        except Exception as exc:
+            raise RentKBError("KB 자료 파일을 읽을 수 없습니다: %s" % exc)
 
     if PRICE_COL not in raw.columns:
         raise RentKBError("'%s' 열이 없습니다. (열: %s)" % (PRICE_COL, list(raw.columns)))
@@ -245,13 +266,14 @@ def fit_predict(training, row, features=FEATURES):
 # ----------------------------------------------------------------------
 # 공개 API
 # ----------------------------------------------------------------------
-def forecast(cpi_series, kb_csv=None, asof=None):
+def forecast(cpi_series, kb_csv=None, asof=None, kb_frame=None):
     """
     집세 CPI 당월 예측.
 
     cpi_series - 앱의 집세 CPI 계열 (월말·월초 인덱스 모두 허용)
     kb_csv     - kb_jeonse.csv 경로 (생략하면 모듈과 같은 폴더)
     asof       - 예측 시점 (생략하면 오늘). 이 시점에 공개된 자료만 쓴다.
+    kb_frame   - CSV 대신 쓸 KB DataFrame (kb_fetch 수집본을 직접 넘길 때)
 
     반환 dict의 주요 키
       mom              집세 MoM (%)  <- 앱 입력값에 넣는 값
@@ -263,7 +285,7 @@ def forecast(cpi_series, kb_csv=None, asof=None):
       kb_available_weeks / kb_forecast_weeks   당월 공개주 / 외삽주
       usable           False면 너무 묵어서 쓰지 말아야 하는 상태
     """
-    price, _ = load_kb(kb_csv)
+    price, _ = load_kb(kb_csv, frame=kb_frame)
     cpi = to_month_start(cpi_series)
     if asof is not None:
         asof = pd.Timestamp(asof).normalize()
@@ -273,14 +295,37 @@ def forecast(cpi_series, kb_csv=None, asof=None):
     kb_release, cpi_release = availability(price, cpi)
     target = cpi.index[-1] + pd.DateOffset(months=1)
 
-    # 예측 시점의 '일'을 학습 행과 예측 행에 똑같이 적용한다.
-    # 원 검증은 15일 기준으로 측정됐다(MAE 0.01822). 1일 기준은 직전월 CPI가
-    # 아직 발표되지 않아 앵커가 두 달 멀어지고 오차가 두 배(0.03572)로 뛴다.
+    # 앱이 넘기는 CPI 계열에는 이미 발표된 달만 들어 있다. 그러므로 직전월 CPI는
+    # 발표일 달력이 뭐라고 하든 예측 시점에 이미 손에 있다. 달력에 그 달이 없어
+    # '익월 7일' 기본값으로 떨어지면 앵커가 두 달 멀어지고, MoM 자리에 2개월
+    # 변화율이 들어가 값이 두 배로 부풀어 오른다(실측 0.147% -> 0.280%).
+    # 그래서 직전월 발표일만 asof 로 낮춘다. 학습 행은 각자의 cutoff(< asof)를
+    # 쓰므로 영향을 받지 않고, 직전월이 학습 표본에 정상적으로 편입된다.
+    previous_month = cpi.index[-1]
+    if asof >= target and cpi_release.get(previous_month, asof) > asof:
+        cpi_release.at[previous_month] = asof
+
+    # 학습 행과 예측 행의 '앵커 간격'을 반드시 1개월로 맞춘다.
+    #
+    # 학습 행의 정답은 log(실측/앵커)다. 월초(1~6일)에는 직전월 CPI가 아직
+    # 공표되지 않은 월이 많아 앵커가 두 달 멀어지고, 그런 행의 정답은 2개월
+    # 변화율이 된다. 그 표본으로 적합한 계수를 1개월 앵커인 예측 행에 쓰면
+    # 추정치가 그대로 두 배가 된다(실측: 12월 2일 0.277% vs 7일 0.147%).
+    # 원 검증이 15일 기준으로 MAE 0.01822를 낸 것도 그 날이면 모든 월의
+    # 직전월 CPI가 공표돼 있어 전 표본이 1개월 앵커이기 때문이다.
+    #
+    # 그래서 학습 행은 '직전월 CPI가 공표돼 있는 날'로 고정하고(TRAINING_CUTOFF_DAY),
+    # 예측 행만 실제 예측 시점(asof)을 쓴다. 학습 행의 cutoff 는 모두 과거이므로
+    # 미래 정보가 섞이지 않는다. asof 가 그보다 늦은 날이면 예측 행을 따라간다.
     day = int(min(max(asof.day, 1), 28))
+    train_day = max(day, TRAINING_CUTOFF_DAY)
 
     rows = []
     for month in pd.date_range(TRAINING_START, target, freq="MS"):
-        cutoff = month + pd.Timedelta(days=day - 1)
+        if month == target:
+            cutoff = min(month + pd.Timedelta(days=day - 1), asof)
+        else:
+            cutoff = month + pd.Timedelta(days=train_day - 1)
         if cutoff > asof:
             continue
         try:
@@ -304,6 +349,16 @@ def forecast(cpi_series, kb_csv=None, asof=None):
             "%s 예측 행을 만들 수 없습니다 (예측 시점 %s이 너무 이릅니다)."
             % (target.strftime("%Y-%m"), asof.strftime("%Y-%m-%d")))
     row = picked.iloc[-1].to_dict()
+
+    # mom 은 '직전월 대비' 로 쓰인다. 앵커가 직전월이 아니면 그 전제가 깨지므로
+    # 조용히 2개월 변화율을 돌려주는 대신 멈춘다(앱은 SARIMA 로 되돌아간다).
+    expected_anchor = target - pd.DateOffset(months=1)
+    if pd.Timestamp(row["anchor_month"]) != expected_anchor:
+        raise RentKBError(
+            "앵커가 직전월이 아닙니다 (앵커 %s, 직전월 %s). "
+            "CPI_RELEASE_CALENDAR 에 %s 공표일을 넣으세요."
+            % (pd.Timestamp(row["anchor_month"]).strftime("%Y-%m"),
+               expected_anchor.strftime("%Y-%m"), expected_anchor.strftime("%Y-%m")))
 
     # 학습표본: 예측월 이전이고, 정답이 예측 시점에 이미 발표된 달만
     train = table.loc[table["month"].lt(target)
