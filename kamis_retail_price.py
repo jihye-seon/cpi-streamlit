@@ -37,7 +37,7 @@ from net_utils import SessionPool, make_session, pmap
 
 # 배포본이 최신인지 앱에서 바로 확인하기 위한 표식.
 # 공개 API(get_price_mom 등)를 바꿀 때마다 올린다.
-VERSION = "2026-11-25"
+VERSION = "2026-12-31"
 
 try:
     import ekape_livestock_price as ekape
@@ -66,18 +66,20 @@ KAMIS_ID = "8533"
 KEY_COLS = ["부류", "품목", "품종", "단위", "등급"]
 
 # CPI 가중치 매칭표 (A열 CPI 품목명 / B열 kamis 품목명 / C열 가중치)
-WEIGHT_FILE = "CPI data_202605_v1.xlsx"
+WEIGHT_FILE = "CPI data_2025100_v1.xlsx"
 WEIGHT_SHEET = "kamis_name"
 
 # 품목별 CPI 원지수 시계열 (A열 품목명은 kamis_name 시트 A열과 동일)
-DETAIL_SHEET = "detail"
+# 2025년 기준 개편으로 품목명이 바뀌었으므로 detail 이 아니라 detail_2025 를 본다.
+# (계절보완은 MoM 평균이라 기준연도 자체에는 불변이지만 품목명이 맞아야 한다)
+DETAIL_SHEET = "detail_2025"
 SEASONAL_YEARS = 3      # 미매칭 항목을 채울 때 참고할 과거 연수
 
 # A/B열 이름만으로는 잡히지 않는 CPI 품목의 수동 매칭 규칙
 # (1) 여러 수집 품목을 묶어 평균낼 항목
-EXPLICIT_MATCH = {
-    "돼지고기": ["돼지", "수입 돼지고기"],   # 국산·수입 돼지고기를 함께 평균
-}
+#     2025년 기준에서 돼지고기가 국산·수입으로 갈려 각자 B열(돼지 / 수입 돼지고기)로
+#     내려갔다. 그래서 여기서 묶던 규칙은 더 필요 없다.
+EXPLICIT_MATCH = {}
 # (2) 이름에 특정 문자열이 들어가는 수집 품목을 모두 묶을 항목
 #     ※ 정확히 일치하는 품목이 없을 때만 적용된다
 CONTAINS_MATCH = {

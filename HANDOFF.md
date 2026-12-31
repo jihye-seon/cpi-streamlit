@@ -99,7 +99,7 @@ pip install -r requirements.txt
 streamlit run cpi_estimation_9.py
 ```
 
-엑셀(`CPI data_202605_v1.xlsx`)이 `cpi_estimation_9.py` 와 같은 폴더에 있어야 한다.
+엑셀(`CPI data_2025100_v1.xlsx`)이 `cpi_estimation_9.py` 와 같은 폴더에 있어야 한다.
 업로드 UI는 없고 폴더에 있는 파일을 자동으로 읽는다.
 
 ---
@@ -155,7 +155,7 @@ pip 가 소스 빌드로 넘어가고 **앱이 아예 기동하지 않는다.** 
 | 파일 | 역할 |
 |---|---|
 | `cpi_estimation_9.py` | 앱 전체 (탭 3개) |
-| `CPI data_202605_v1.xlsx` | CPI 과거 데이터·가중치·원지수. `CPI_Data` / `CPI_Weights` / `Oil_krw_Data` / `kamis_name` / `detail` 시트를 쓴다 |
+| `CPI data_2025100_v1.xlsx` | CPI 과거 데이터·가중치·원지수 (2025년 기준). `CPI_Data` / `CPI_Weights` / `Oil_krw_Data` / `kamis_name` / `detail_2025` 시트를 쓴다 |
 | `requirements.txt` | 의존성 |
 
 ### 실시간 수집
@@ -235,7 +235,7 @@ KB부동산의 공개 JSON API(`data-api.kbland.kr`, 인증 불필요)에서 주
 
 ## 정기 유지보수 3가지
 
-1. **매월** — 통계청 CPI 발표 후 `CPI data_202605_v1.xlsx` 의 `CPI_Data` 시트에 새 달을
+1. **매월** — 국가데이터처 CPI 발표 후 `CPI data_2025100_v1.xlsx` 의 `CPI_Data` 시트에 새 달을
    추가한다. 앱은 엑셀 최신월 + 1개월을 추정 대상월로 잡는다.
    같은 달 `CPI_RELEASE_CALENDAR` 에 그 달의 실제 공표일도 넣으면 3번이 자동으로
    해결된다.

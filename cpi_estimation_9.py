@@ -616,7 +616,7 @@ except Exception as _e:               # 모듈이 없어도 앱은 정상 동작
 # 그래서 네트워크가 아니라 '배포본이 앱이 기대하는 버전인가'를 본다.
 # 모듈 공개 API 를 바꿀 때 해당 모듈의 VERSION 과 아래 값을 함께 올린다.
 # ------------------------------------------
-MODULE_VERSION_STAMP = "2026-11-25"
+MODULE_VERSION_STAMP = "2026-12-31"
 REQUIRED_MODULE_VERSIONS = {
     "net_utils": MODULE_VERSION_STAMP,
     "opinet_daily_price": MODULE_VERSION_STAMP,

@@ -31,7 +31,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_FILE = os.path.join(BASE_DIR, "live_snapshot.json")
 
 # 앱(cpi_estimation_9.py)이 읽는 원본 엑셀. 기준월을 앱과 동일하게 맞추기 위해 사용.
-EXCEL_FILENAME = os.path.join(BASE_DIR, "CPI data_202605_v1.xlsx")
+EXCEL_FILENAME = os.path.join(BASE_DIR, "CPI data_2025100_v1.xlsx")
 
 
 def resolve_target_ym() -> str:

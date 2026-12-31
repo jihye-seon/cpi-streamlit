@@ -155,8 +155,7 @@ net_utils.py                   공용 HTTP/TLS 세션
 opinet_daily_price.py          석유제품 수집
 kamis_retail_price.py          농·수산물 수집 + 가중치 매칭 + 가중합산
 ekape_livestock_price.py       축산물 수집
-CPI data_2025100_v1.xlsx       CPI 데이터 · 가중치 (2025년 기준 개편본, 앱 본체가 읽는다)
-CPI data_202605_v1.xlsx        구 2020년 기준본 — kamis_retail_price 의 WEIGHT_FILE 이 아직 이걸 읽는다
+CPI data_2025100_v1.xlsx       CPI 데이터 · 가중치 · 원지수 (2025년 기준 개편본)
 농축수산물 품목 및 등급 코드표.xlsx    (참고용, 앱은 사용하지 않음)
 requirements.txt               의존성 (lxml 포함 — 없으면 파싱 실패)
 .streamlit/config.toml         서버 설정
@@ -169,21 +168,6 @@ kb_fetch.py                    KB 공개 API 주간 자동수집 (선택, 함께
 kb_jeonse.csv                  KB 전국 전세지수·전세수급지수 (43KB, 선택)
 extract_kb_jeonse.py           kb.db -> kb_jeonse.csv 추출기 (예비, 배포 불필요)
 ```
-
-### 엑셀 두 개가 올라가 있는 이유
-
-앱 본체(`cpi_estimation_9.py`)는 `EXCEL_FILENAME = "CPI data_2025100_v1.xlsx"`,
-즉 **2025년 기준 개편본**을 읽는다. 그런데 `kamis_retail_price.py` 의
-`WEIGHT_FILE` 은 아직 구본(`CPI data_202605_v1.xlsx`)의 `kamis_name` 시트를
-읽는다. 그래서 둘 다 올려 둔다.
-
-**미해결 — 농축수산물 실시간 수집의 품목 가중치가 구기준이다.** `kamis_name`
-시트의 C열 가중치가 2020년 기준(쌀 4.2 등)이라, 실시간 수집으로 농축수산물
-MoM 을 합산할 때 분류 안쪽의 비중이 신기준(쌀 3.7)과 다르다. 분류 자체의
-가중치(71.7)는 `CPI_Weights` 에서 신기준으로 들어가므로 오차는 2차항이지만
-실재한다. 돼지고기가 국산·수입으로 갈린 것도 `EXPLICIT_MATCH` 에 반영돼
-있지 않다. 고칠 때는 `kamis_name!C` 를 2025년 가중치로 갱신하고,
-`WEIGHT_FILE`·`DETAIL_SHEET`(`detail` → `detail_2025`)를 함께 옮긴다.
 
 ### 집세 KB 옵션
 
