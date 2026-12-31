@@ -1,2 +1,16 @@
 __pycache__/
 *.pyc
+.env
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+past/
+
+# 로컬 실행 산출물 — 커밋 대상 아님
+snapshot_update.log
+KAMIS_소매가격_MoM.xlsx
+EKAPE_축산물_MoM.xlsx
+
+# 사후검증 실행 산출물
+backtest/out_*.csv

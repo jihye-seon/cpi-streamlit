@@ -24,7 +24,8 @@ st.markdown("---")
 st.sidebar.header("📁 데이터 소스 정보")
 
 # 💡 내장할 엑셀 파일명 지정 (app.py와 같은 폴더에 위치해야 합니다)
-EXCEL_FILENAME = "CPI data_202605_v1.xlsx"
+# 2025년 기준 개편본 (지수 2025=100, 가중치 2025년). 구본은 CPI data_202605_v1.xlsx
+EXCEL_FILENAME = "CPI data_2025100_v1.xlsx"
 
 @st.cache_data
 def process_embedded_excel(file_path, file_mtime_ns=None, file_size=None):
@@ -132,11 +133,13 @@ if "weights" not in st.session_state:
         st.session_state["weights"] = {}
 
         # 만약 임시로 테스트 중이라면 기본값 방어막 형성 (총합 1000)
+        # 2025년 기준 개편 반영 (국가데이터처 2026-12-17 보도자료 p12 품목성질별)
         #st.session_state["weights"] = {
-        #    '농축수산물': 75.6, '공업제품': 333.8, '전기수도가스': 33.7,
-        #    '집세': 99.1, '공공서비스': 120, '개인서비스': 333.3,
-        #    'Core': 765.9, 'Ex-core': 234.1, '가공식품': 82.7, '석유제품': 46.6,
-        #    '이외공업제품': 209}
+        #    '농축수산물': 71.7, '공업제품': 314.7, '전기수도가스': 38.9,
+        #    '집세': 105.2, '공공서비스': 117.6, '개인서비스': 351.9,
+        #    'Core': 778.6, 'Ex-core': 221.4, '가공식품': 82.7, '석유제품': 37.5,
+        #    '이외공업제품': 194.5}
+        # 이외공업제품 = 공업제품 314.7 - 가공식품 82.7 - 석유류 37.5
         
     except Exception:
         st.session_state["weights"] = {}

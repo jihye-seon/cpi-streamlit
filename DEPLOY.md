@@ -90,8 +90,9 @@ journalctl -u cpi-dashboard -f
 
 ## 3-1. 배포본 점검 (버전 표식)
 
-수집 모듈 4개(`net_utils`, `opinet_daily_price`, `kamis_retail_price`,
-`ekape_livestock_price`)는 각각 `VERSION` 상수를 갖는다. 앱은
+모듈 5개(`net_utils`, `opinet_daily_price`, `kamis_retail_price`,
+`ekape_livestock_price`, `kb_fetch`)는 각각 `VERSION` 상수를 갖는다.
+`kb_fetch` 는 선택 모듈이라 없으면 '미설치'로 표시되고 그 기능만 꺼진다. 앱은
 `cpi_estimation_9.py` 의 `REQUIRED_MODULE_VERSIONS` 와 이를 대조해, 구버전이면
 사이드바에 경고를 띄운다.
 
@@ -138,6 +139,12 @@ location / {
 차선책이었다. 국내 호스팅으로 옮기면 실시간 수집이 되므로 **등록하지 않아도 된다.**
 `live_snapshot.json`은 수집 실패 시의 폴백으로만 남겨 둔다.
 
+> 참고로 이 스크립트는 2026-07-30 이후 실제로 동작하지 않고 있다.
+> `live_snapshot.json` 이 저장소에서 추적되지 않아 `git diff --quiet` 가 항상
+> '변경 없음'을 반환하고 매번 `[SKIP]` 으로 끝난다. 폴백 파일이 2026-07-30
+> 자료라는 뜻이므로, 국내 호스팅으로 옮기지 않고 계속 Streamlit Cloud 로 쓸
+> 거라면 `make_snapshot.py` 를 한 번 돌려 폴백을 갱신해 두는 편이 낫다.
+
 ---
 
 ## 5. 배포에 필요한 파일
@@ -148,7 +155,8 @@ net_utils.py                   공용 HTTP/TLS 세션
 opinet_daily_price.py          석유제품 수집
 kamis_retail_price.py          농·수산물 수집 + 가중치 매칭 + 가중합산
 ekape_livestock_price.py       축산물 수집
-CPI data_202605_v1.xlsx        CPI 데이터 · 가중치(kamis_name) · 원지수(detail)
+CPI data_2025100_v1.xlsx       CPI 데이터 · 가중치 (2025년 기준 개편본, 앱 본체가 읽는다)
+CPI data_202605_v1.xlsx        구 2020년 기준본 — kamis_retail_price 의 WEIGHT_FILE 이 아직 이걸 읽는다
 농축수산물 품목 및 등급 코드표.xlsx    (참고용, 앱은 사용하지 않음)
 requirements.txt               의존성 (lxml 포함 — 없으면 파싱 실패)
 .streamlit/config.toml         서버 설정
@@ -161,6 +169,21 @@ kb_fetch.py                    KB 공개 API 주간 자동수집 (선택, 함께
 kb_jeonse.csv                  KB 전국 전세지수·전세수급지수 (43KB, 선택)
 extract_kb_jeonse.py           kb.db -> kb_jeonse.csv 추출기 (예비, 배포 불필요)
 ```
+
+### 엑셀 두 개가 올라가 있는 이유
+
+앱 본체(`cpi_estimation_9.py`)는 `EXCEL_FILENAME = "CPI data_2025100_v1.xlsx"`,
+즉 **2025년 기준 개편본**을 읽는다. 그런데 `kamis_retail_price.py` 의
+`WEIGHT_FILE` 은 아직 구본(`CPI data_202605_v1.xlsx`)의 `kamis_name` 시트를
+읽는다. 그래서 둘 다 올려 둔다.
+
+**미해결 — 농축수산물 실시간 수집의 품목 가중치가 구기준이다.** `kamis_name`
+시트의 C열 가중치가 2020년 기준(쌀 4.2 등)이라, 실시간 수집으로 농축수산물
+MoM 을 합산할 때 분류 안쪽의 비중이 신기준(쌀 3.7)과 다르다. 분류 자체의
+가중치(71.7)는 `CPI_Weights` 에서 신기준으로 들어가므로 오차는 2차항이지만
+실재한다. 돼지고기가 국산·수입으로 갈린 것도 `EXPLICIT_MATCH` 에 반영돼
+있지 않다. 고칠 때는 `kamis_name!C` 를 2025년 가중치로 갱신하고,
+`WEIGHT_FILE`·`DETAIL_SHEET`(`detail` → `detail_2025`)를 함께 옮긴다.
 
 ### 집세 KB 옵션
 
@@ -180,10 +203,13 @@ API에서 주간자료를 받아 CSV를 갱신한다. 인증키가 필요 없다
 | 호출 빈도 | 주 2건 (ISO 주차 캐시 키 + TTL 6시간) |
 | 인증 | 불필요 |
 | 실패 시 | 보관된 CSV 사용 + 화면에 실패 표시 |
+| 파일 쓰기 | **없음** (메모리로만 들고 쓴다) |
 
-컨테이너 파일시스템이 임시라 재시작하면 CSV가 커밋된 상태로 돌아가지만 캐시도
-같이 비므로 다음 호출에서 다시 받는다. 쓰기 자체가 막힌 환경이면 받은 자료를
-메모리로 넘겨(`forecast(kb_frame=...)`) 그대로 쓴다.
+**앱은 `kb_jeonse.csv` 를 쓰지 않는다.** 추적 중인 파일을 서버에서 덮어쓰면
+작업트리가 더러워져 다음 `git pull` 이 `local changes would be overwritten` 으로
+실패하고 재배포가 막힐 수 있다. 그래서 `kb_fetch.fetch_merged()` 가 수집본을
+보관본 CSV와 합쳐 메모리로만 돌려주고, `forecast(kb_frame=...)` 로 넘긴다.
+커밋할 기준 CSV를 갱신하는 것은 로컬의 `python kb_fetch.py`(=`update_csv`)다.
 
 비공개 내부 API 이므로 겹치는 구간의 차이가 `kb_fetch.MAX_REVISION`(1.0)을 넘으면
 갱신을 중단한다. API가 막히면 `kb.db` 에서 같은 CSV를 만들 수 있다.
